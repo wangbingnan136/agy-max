@@ -1,18 +1,30 @@
 (() => {
-  const initialIds = Array.isArray(globalThis.__agyInstalledModules)
-    ? globalThis.__agyInstalledModules
-    : ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard', 'optics', 'live-burn', 'proxy', 'ssh-remote'];
+  const initialIds = Array.isArray(globalThis.__agyInstalledModules) ? globalThis.__agyInstalledModules : [];
   let activeSet = new Set(initialIds);
   const tabs = new Map();
   const settingsGroups = new Map();
   const composerItems = new Map();
   const hooks = new Map();
   const listeners = new Set();
+  // Per-plugin disposers in this window. A disposer that throws stays here so the next unload retries it.
+  const disposers = new Map();
 
   function notify() {
     for (const fn of [...listeners]) {
       try { fn(); } catch {}
     }
+  }
+
+  function track(moduleId, fn) {
+    if (!moduleId || typeof fn !== 'function') return () => {};
+    if (!disposers.has(moduleId)) disposers.set(moduleId, []);
+    const record = { fn, error: '' };
+    disposers.get(moduleId).push(record);
+    return () => {
+      const list = disposers.get(moduleId);
+      const idx = list ? list.indexOf(record) : -1;
+      if (idx >= 0) list.splice(idx, 1);
+    };
   }
 
   function registerSlot(map, moduleId, spec) {
@@ -81,7 +93,17 @@
       }
     }
     if (activeSet.delete(moduleId)) changed = true;
+    const failed = [];
+    for (const record of [...(disposers.get(moduleId) || [])].reverse()) {
+      try { record.fn(); } catch (error) {
+        record.error = String(error?.message || error);
+        failed.unshift(record);
+      }
+    }
+    if (failed.length) disposers.set(moduleId, failed);
+    else disposers.delete(moduleId);
     if (changed) notify();
+    return { ok: !failed.length, failures: failed.map(record => ({ error: record.error })) };
   }
 
   globalThis.__agyModuleBus = {
@@ -105,6 +127,8 @@
     listSettingsGroups: () => listSlot(settingsGroups),
     registerComposerItem: (moduleId, spec) => registerSlot(composerItems, moduleId, spec),
     listComposerItems: () => listSlot(composerItems),
+    track,
+    pendingCleanups: () => Object.fromEntries([...disposers].filter(([, list]) => list.some(r => r.error)).map(([id, list]) => [id, list.map(r => ({ error: r.error }))])),
     onHook,
     runHookSync,
     unload

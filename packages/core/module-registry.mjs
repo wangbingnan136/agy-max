@@ -26,6 +26,8 @@ const PROMPT_RULE_FILES = Object.freeze({
 });
 
 const MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024;
+// A 4 MB plugin took about 60 s from GitHub on a slow link; there is no bundled copy to fall back to any more.
+const BUNDLE_DOWNLOAD_TIMEOUT_MS = 180000;
 const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
 const ASSET_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,150}\.bundle\.gz$/;
 const STORE_DIR_RE = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,80}$/;
@@ -609,7 +611,7 @@ export function createModuleRegistry({
         const catalog = await fetchCatalog();
         const entry = catalogEntry(catalog, id);
         if (!entry) throw new Error(`插件发布源里没有适配当前核心的 ${id}`);
-        const bytes = await fetchBytes(`https://github.com/${repoPath}/releases/download/${encodeURIComponent(catalog.tag)}/${entry.asset}`, fetcher);
+        const bytes = await fetchBytes(`https://github.com/${repoPath}/releases/download/${encodeURIComponent(catalog.tag)}/${entry.asset}`, fetcher, { timeoutMs: BUNDLE_DOWNLOAD_TIMEOUT_MS });
         return { bytes, bundle: verifyBundleBytes(id, bytes, entry), source: 'online' };
       } catch (error) {
         errors.push(String(error?.message || error));

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
 import fs, {existsSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -798,6 +798,58 @@ export async function uninstallModule() { globalThis.__agyTestOpticsUninstallSaw
     globalThis.fetch = originalFetch;
     delete globalThis.__agyTestOpticsUnloads;
     delete globalThis.__agyTestOpticsUninstallSaw;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a background plugin repair that fails is retried after ten minutes, and not again once it succeeds', { timeout: 10000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-plugin-repair-retry-'));
+  const portFile = join(root, 'port');
+  writeFileSync(portFile, '12345\n');
+  const origin = 'https://127.0.0.1:5008';
+  const target = { id: 'hub', type: 'page', title: 'Antigravity', url: `${origin}/c/test`, webSocketDebuggerUrl: 'ws://127.0.0.1:12345/devtools/page/hub' };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ json: async () => [target] });
+  mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const outcomes = [[{ id: 'chat-flow', ok: false, error: 'This operation was aborted' }], [{ id: 'chat-flow', ok: true }]];
+  let repairs = 0, emit, stop;
+  const registry = {
+    ensureInitialized: () => ({ installed: [] }), syncIntegrations() {}, activeIds: () => [], isActive: () => false,
+    moduleDir: () => '', moduleManifest: () => null, listModules: () => [],
+    repairSelected: async () => outcomes[repairs++] || []
+  };
+  const settle = () => new Promise(r => setImmediate(r));
+  try {
+    stop = startNativeIntegration({
+      portFile, dataDir: root, moduleRegistryOverride: registry, discover: async () => [], onStatus() {},
+      parseSessionData: conversationId => ({ conversationId, requests: [], turns: [] }),
+      connect: async () => ({
+        onEvent(fn) { emit = fn; }, socket: { addEventListener() {}, close() {} },
+        async send(method, params) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'script' };
+          if (method === 'Runtime.evaluate' && params.expression === 'globalThis') return { result: { objectId: 'win' } };
+          return { result: { value: true } };
+        }
+      })
+    });
+    await stop.ready;
+    await emit({ method: 'Runtime.executionContextCreated', params: { context: { id: 7, origin, auxData: { isDefault: true, frameId: 'frame' } } } });
+    const rpc = id => emit({ method: 'Runtime.bindingCalled', params: { name: '__agyPowertoolsHost', executionContextId: 7, payload: JSON.stringify({ id, method: 'modules.list', payload: {} }) } });
+    await settle();
+    assert.equal(repairs, 1);
+    await rpc(1); await settle();
+    assert.equal(repairs, 1, 'no retry right away');
+    mock.timers.tick(10 * 60 * 1000 + 1);
+    await rpc(2); await settle();
+    assert.equal(repairs, 2, 'retried after ten minutes');
+    mock.timers.tick(60 * 60 * 1000);
+    await rpc(3); await settle();
+    assert.equal(repairs, 2, 'nothing left to repair');
+  } finally {
+    mock.timers.reset();
+    await stop?.();
+    globalThis.fetch = originalFetch;
     rmSync(root, { recursive: true, force: true });
   }
 });

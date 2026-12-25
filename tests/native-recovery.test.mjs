@@ -1801,3 +1801,15 @@ test('native source accepts only local binding identifiers from the declaration 
   assert.equal(mixed === clean, true);
   assert.equal(nativeSource(origin, {}) === nativeSource(origin, []), true);
 });
+
+test('injected settings and compatibility data survive script delimiters and Unicode separators', () => {
+  const origin = 'http://127.0.0.1:5010';
+  const value = 'safe</script>value<&>"\\\n\u2028\u2029';
+  const source = nativeSource(origin, [], { initialSettings: { label: value }, initialGlobals: { testLabel: value } });
+  assert.equal(source.includes('safe</script>value'), false);
+  const ctx = vm.createContext({ location: { origin }, document: {}, setTimeout() {} });
+  ctx.window = ctx.top = ctx;
+  vm.runInContext(source, ctx);
+  assert.equal(ctx.__agyInitialSettings.label, value);
+  assert.equal(ctx.testLabel, value);
+});

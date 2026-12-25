@@ -1791,3 +1791,13 @@ test('poll diagnostics also redact error metadata before limiting output', () =>
     assert.doesNotMatch(sanitizePollError(error), /fixture-metadata-value/);
   }
 });
+
+test('native source accepts only local binding identifiers from the declaration cache', () => {
+  const origin = 'http://127.0.0.1:5010';
+  const clean = nativeSource(origin, ['_$name', 'component2']);
+  const mixed = nativeSource(origin, ['_$name', 'bad-name', { name: 'invalid' }, 'component2', '_$name', null, ' ']);
+  assert.ok(clean.includes('_$name'));
+  assert.ok(clean.includes('component2'));
+  assert.equal(mixed === clean, true);
+  assert.equal(nativeSource(origin, {}) === nativeSource(origin, []), true);
+});

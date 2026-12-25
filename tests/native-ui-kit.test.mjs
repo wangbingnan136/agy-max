@@ -201,3 +201,29 @@ test('native-bindings supports declarative custom compatRules overrides without 
   assert.equal(withRule.capabilities.core.conversationMenu, true);
   assert.equal(withRule.names.menu, 'futureMenuV250');
 });
+
+test('tooltips compare literal ids and ignore unrelated nested triggers', () => {
+  const { R, h, render } = createMiniReact();
+  const listeners = {};
+  const ctx = vm.createContext({ document: {
+    addEventListener: (name, fn) => { listeners[name] = fn; },
+    head: { querySelector: () => ({}) }
+  } });
+  R.useEffect = effect => effect();
+  vm.runInContext(uiKitSrc, ctx);
+  const { Sy } = ctx.__agyCreateBuiltinUiKit(R);
+  const id = 'price"\\line\n2';
+  const tip = () => render(h(Sy, { id }, 'Price'));
+  assert.equal(tip(), null);
+  const trigger = value => ({
+    closest(selector) { assert.equal(selector, '[data-tooltip-id]'); return this; },
+    getAttribute: key => key === 'data-tooltip-id' ? value : null,
+    getBoundingClientRect: () => ({ top: 30, left: 5, right: 9, bottom: 40, width: 4, height: 10 })
+  });
+  listeners.focusin({ target: trigger('other') });
+  assert.equal(tip(), null);
+  listeners.focusin({ target: trigger(id) });
+  assert.equal(tip().props.role, 'tooltip');
+  listeners.focusout({ target: trigger(id) });
+  assert.equal(tip(), null);
+});

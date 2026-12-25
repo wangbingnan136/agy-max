@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeGeneration } from '../lib/database.mjs';
 import { requestEvents } from '../lib/analytics.mjs';
-import { annotateCacheAnomalies, dateRange, isAuxiliaryRequest, isTransientEligibilityError, modelIdentity, modelDisplayName, requestQuotaPoolKey, resolveWeeklyQuotaWindow, summarizeRequests, subscriptionIdentity, distributionModels, timestampToMs, trackStall, classifyRetryReason, newErrorSince } from '../lib/dashboard.mjs';
+import { annotateCacheAnomalies, dateRange, isAuxiliaryRequest, isTransientEligibilityError, modelIdentity, modelDisplayName, requestQuotaPoolKey, resolveModelAlias, resolveWeeklyQuotaWindow, setCompatModelAliases, summarizeRequests, subscriptionIdentity, distributionModels, timestampToMs, trackStall, classifyRetryReason, newErrorSince } from '../lib/dashboard.mjs';
 test('calendar ranges use local midnight and a Monday week boundary',()=>{
  const now=+new Date(2026,10,13,12,30),midnight=+new Date(2026,10,13);
  assert.deepEqual(dateRange('today',now),{start:midnight,end:now});
@@ -451,4 +451,38 @@ test('decodeGeneration and requestEvents preserve usage field 4 cacheWriteTokens
   assert.equal(sum.models[0].cacheWriteTokens, 18500);
   // cacheHitPercent includes cacheWriteTokens in denominator: 82000 / (1200 + 18500 + 82000) = 80.6%
   assert.equal(sum.cacheHitPercent, 80.6);
+});
+
+test('resolveModelAlias maps MODEL_PLACEHOLDER_* strings, hides unknown placeholders, and honors compatRules modelAliases', () => {
+  try {
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M532'), 'Gemini Neon (High)');
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M535-tiered'), 'Gemini Neon (XHigh)');
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M556'), 'Gemini Helium (High)');
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M667'), 'Orchestrator (Carbon)');
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M400'), 'Claude Opus 5.5 (Low)');
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M999'), '');
+    assert.equal(modelDisplayName('MODEL_PLACEHOLDER_M999'), '');
+    assert.deepEqual(modelIdentity('MODEL_PLACEHOLDER_M532'), { id: 'gemini-neon', effort: 'high' });
+    assert.equal(requestQuotaPoolKey('MODEL_PLACEHOLDER_M532'), 'gemini');
+    assert.equal(requestQuotaPoolKey('MODEL_PLACEHOLDER_M400'), 'claude');
+    assert.equal(requestQuotaPoolKey('MODEL_PLACEHOLDER_M999'), '');
+
+    // Hot-updated compatRules.modelAliases overrides built-in map and unlocks new placeholders
+    setCompatModelAliases({ MODEL_PLACEHOLDER_M999: 'Gemini Krypton (High)', MODEL_PLACEHOLDER_M532: 'Gemini Neon Custom (High)' });
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M999'), 'Gemini Krypton (High)');
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M999-canary'), 'Gemini Krypton (High)');
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M532'), 'Gemini Neon Custom (High)');
+
+    // decodeGeneration resolves placeholder names and drops unknown placeholders instead of leaking them
+    const varint = n => { const out = []; let v = n; while (v >= 0x80) { out.push((v & 0x7f) | 0x80); v >>>= 7; } out.push(v); return out; };
+    const fieldVarint = (num, val) => [...varint((num << 3) | 0), ...varint(val)];
+    const fieldBytes = (num, bytes) => [...varint((num << 3) | 2), ...varint(bytes.length), ...bytes];
+    const knownGen = decodeGeneration(Uint8Array.from(fieldBytes(1, [...fieldVarint(3, 1532), ...fieldBytes(21, [...Buffer.from('MODEL_PLACEHOLDER_M532')])])));
+    assert.equal(knownGen.modelName, 'Gemini Neon Custom (High)');
+    const unknownGen = decodeGeneration(Uint8Array.from(fieldBytes(1, [...fieldVarint(3, 1556), ...fieldBytes(21, [...Buffer.from('MODEL_PLACEHOLDER_M998')])])));
+    assert.equal(unknownGen.modelName, '');
+    assert.equal(unknownGen.modelEnum, 1556);
+  } finally {
+    setCompatModelAliases(null);
+  }
 });

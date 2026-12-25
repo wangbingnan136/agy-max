@@ -1265,3 +1265,23 @@ test('kit.privacy follows Antigravity\'s Hide name and email switch and masks on
   vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), bare);
   assert.equal(bare.__agyNativeAdapter.kit.privacy.hidden(), false);
 });
+
+test('pageSource and executionState locate localized Antigravity 2.43+ composers via agent-input-box data-testid', () => {
+  const snapshot = { conversationId: 'i18n-conv', status: 2, turns: [{ startStepIndex: 4 }], executorMetadata: { terminationReason: 0 } };
+  const value = { cascadeContext: { state: { agentStateProvider: { getState: () => snapshot } } } };
+  const localizedInput = {
+    getAttribute: name => (name === 'aria-label' ? '输入消息' : null),
+    '__reactFiber$i18n': { tag: 10, type: {}, memoizedProps: { value }, return: null }
+  };
+  const context = vm.createContext({
+    document: {
+      querySelector: sel => (sel === '[data-testid="agent-input-box"]' ? localizedInput : null),
+      querySelectorAll: sel => (sel === '[data-testid="agent-input-box"]' ? [localizedInput] : [])
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(context.__agyNativeAdapter.executionState('i18n-conv'))),
+    { conversationId: 'i18n-conv', status: 2, turnStartStepIndex: 4, terminationReason: 0 }
+  );
+});

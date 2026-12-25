@@ -375,3 +375,165 @@ test('the public state API uses remote snapshots only for matching local-window 
   writeFileSync(join(appDir,'conversations',RC_ID+'.db'),'');
   assert.equal((await state(request)).modelName, 'local');
 });
+
+test('Remote Control trajectory waits for native provider, releases idle stream, enforces cooldown, and fits 512KB budget', async () => {
+  const clientSrc = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+  const createdStreams = [];
+  const summaries = {
+    [RC_ID]: { status: 1, stepCount: 10, notFullyIdle: false, lastModifiedTime: { seconds: 1797155700n } },
+    [RC_SUB_ID]: { status: 1, stepCount: 2, notFullyIdle: false, lastModifiedTime: { seconds: 1797155701n } }
+  };
+  let nativeState = { conversationId: RC_ID, status: 0, trajectorySlice: null };
+  const nativeListeners = new Set();
+  const nativeProvider = {
+    getState: () => nativeState,
+    onDidChange: fn => {
+      nativeListeners.add(fn);
+      return { dispose: () => nativeListeners.delete(fn) };
+    }
+  };
+  const service = {
+    forkConversation: async () => ({}),
+    createAgentStateProviderForConvo(cid, opts) {
+      let currentState = null;
+      const listeners = new Set();
+      const record = {
+        cid,
+        opts,
+        disposed: false,
+        emit(st) { currentState = st; for (const fn of listeners) fn(st); },
+        fail() { opts.onError?.(new Error('stream rejected')); }
+      };
+      createdStreams.push(record);
+      return {
+        getState: () => currentState,
+        onDidChange: fn => { listeners.add(fn); return { dispose: () => listeners.delete(fn) }; },
+        dispose: () => { record.disposed = true; listeners.clear(); }
+      };
+    }
+  };
+  const reduxStore = { getState: () => ({ trajectorySummaries: { summaries }, projects: { projects: {} } }), dispatch() {} };
+  const inputEl = {
+    '__reactFiber$rc': {
+      tag: 10, type: {}, memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: nativeProvider } } } },
+      return: {
+        tag: 10, type: {}, memoizedProps: { value: { store: reduxStore } },
+        return: { tag: 10, type: {}, memoizedProps: { value: service }, return: null }
+      }
+    }
+  };
+  const ctx = vm.createContext({
+    location: { pathname: `/c/${RC_ID}`, search: '' },
+    document: {
+      querySelector: sel => (sel.includes('agent-input-box') ? inputEl : null),
+      querySelectorAll: sel => (sel.includes('agent-input-box') ? [inputEl] : [])
+    },
+    setTimeout,
+    clearTimeout
+  });
+  vm.runInContext(clientSrc, ctx);
+  const adapter = ctx.__agyNativeAdapter;
+
+  // 1. While native provider is still unloaded (status 0, no slice), do not open a competing DEBUG stream
+  assert.equal(adapter.isRemoteTrajectoryWaitingForNative(RC_ID), true);
+  let updates = 0;
+  assert.equal(adapter.ensureRemoteTrajectory(RC_ID, () => { updates++; }), null);
+  assert.equal(createdStreams.length, 0);
+  assert.equal(await adapter.fetchRemoteTrajectory(RC_SUB_ID, { timeoutMs: 200 }), null);
+  assert.equal(createdStreams.length, 0, 'background subagent fetch yields while active rc~ awaits native');
+
+  // 2. Native finishes loading -> waiter fires, seeds live slice, and allows DEBUG stream with empty executor slice
+  nativeState = {
+    conversationId: RC_ID,
+    status: 1,
+    fullyIdle: true,
+    trajectorySlice: {
+      stepsSlice: { startIndex: 0 },
+      stepsInSlice: [
+        { type: 14, status: 3, metadata: { sourceTrajectoryStepInfo: { stepIndex: 0 } }, step: { case: 'userInput', value: { userResponse: 'Hello' } } }
+      ],
+      generatorMetadatasInSlice: []
+    }
+  };
+  for (const fn of nativeListeners) fn(nativeState);
+  assert.equal(updates, 1);
+  assert.equal(adapter.isRemoteTrajectoryWaitingForNative(RC_ID), false);
+
+  // 3. Opening DEBUG stream for idle conversation auto-releases stream once full snapshot is cached and reuses cache
+  adapter.ensureRemoteTrajectory(RC_ID, () => { updates++; });
+  assert.equal(createdStreams.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(createdStreams[0].opts.initialExecutorMetadatasSlice)), { startIndex: 0, endIndexExclusive: 0 });
+  createdStreams[0].emit({
+    status: 1,
+    fullyIdle: true,
+    trajectorySlice: {
+      stepsSlice: { startIndex: 0 },
+      stepsInSlice: [
+        { type: 14, status: 3, metadata: { sourceTrajectoryStepInfo: { stepIndex: 0 } }, step: { case: 'userInput', value: { userResponse: 'A'.repeat(2000) } } },
+        {
+          type: 15, status: 3,
+          metadata: { sourceTrajectoryStepInfo: { stepIndex: 1 }, generatorModel: 1532 },
+          step: {
+            case: 'plannerResponse',
+            value: {
+              response: 'B'.repeat(2000),
+              toolCalls: [
+                { id: 't1', name: 'write_file', argumentsJson: JSON.stringify({ path: 'src/a.js', content: 'Z'.repeat(5000) }) },
+                { id: 't2', name: 'update_steps', argumentsJson: JSON.stringify({ steps: [{ title: 'Keep me', status: 'done' }] }) }
+              ]
+            }
+          }
+        }
+      ],
+      generatorMetadatasInSlice: [
+        { executionId: 'ex-1', stepIndices: [1], metadata: { case: 'chatModel', value: { model: 1532, usage: { inputTokens: 100n, outputTokens: 50n } } } }
+      ]
+    }
+  });
+  assert.equal(createdStreams[0].disposed, true, 'idle DEBUG stream auto-releases after caching');
+  const cachedIdle = adapter.ensureRemoteTrajectory(RC_ID);
+  assert.equal(createdStreams.length, 1, 'subsequent ensure reuses cached idle snapshot without opening a new stream');
+  assert.equal(cachedIdle.data.steps[0].content.length, 600);
+  assert.equal(cachedIdle.data.steps[1].content.length, 600);
+  assert.equal(JSON.parse(cachedIdle.data.steps[1].toolCalls[0].argumentsJson).path, 'src/a.js');
+  assert.equal(JSON.parse(cachedIdle.data.steps[1].toolCalls[0].argumentsJson).content, undefined);
+  assert.match(cachedIdle.data.steps[1].toolCalls[1].argumentsJson, /Keep me/);
+
+  // 4. Budget fitter shrinks huge trajectories to <= 460000 chars and marks truly huge ones oversized
+  const hugeId = 'rc~host~huge-traj';
+  const hugeSteps = [];
+  for (let i = 0; i < 650; i++) {
+    hugeSteps.push({
+      type: 15, status: 3,
+      metadata: { sourceTrajectoryStepInfo: { stepIndex: i * 2 } },
+      step: {
+        case: 'plannerResponse',
+        value: {
+          response: `Reply ${i}: ${'R'.repeat(550)}`,
+          toolCalls: [{ id: `tc-${i}`, name: 'read_file', argumentsJson: JSON.stringify({ path: `file-${i}.js`, note: 'n'.repeat(160) }) }]
+        }
+      }
+    });
+    hugeSteps.push({
+      type: 99, status: 3,
+      metadata: { sourceTrajectoryStepInfo: { stepIndex: i * 2 + 1 }, toolCall: { id: `tc-${i}`, name: i === 0 ? 'notify_user' : 'read_file' }, toolSummary: 'S'.repeat(400) },
+      step: { case: 'generic', value: {} }
+    });
+  }
+  const hugePromise = adapter.fetchRemoteTrajectory(hugeId, { timeoutMs: 1000 });
+  createdStreams.at(-1).emit({ status: 2, trajectorySlice: { stepsSlice: { startIndex: 0 }, stepsInSlice: hugeSteps, generatorMetadatasInSlice: [] } });
+  const hugeSnap = await hugePromise;
+  assert.ok(JSON.stringify(hugeSnap.data).length <= 460000, 'multi-pass trimming brings payload under 460KB budget');
+  assert.equal(Boolean(hugeSnap.data.oversized), false);
+  assert.ok(hugeSnap.data.steps.some(s => s.toolName === 'notify_user'), 'notify_user marker survives GENERIC pruning');
+
+  // 5. Failure cooldown suppresses immediate retry storm after stream error
+  const failId = 'rc~host~failing-stream';
+  const failPromise = adapter.fetchRemoteTrajectory(failId, { timeoutMs: 1000 });
+  const beforeFailCount = createdStreams.length;
+  createdStreams.at(-1).fail();
+  assert.equal(await failPromise, null);
+  assert.equal(await adapter.fetchRemoteTrajectory(failId, { timeoutMs: 1000 }), null);
+  assert.equal(createdStreams.length, beforeFailCount, 'cooling-down id does not re-open stream immediately');
+  adapter.dispose();
+});

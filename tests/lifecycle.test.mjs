@@ -429,11 +429,13 @@ test('maintenance.lock and update.lock recover from corrupt files and invalid PI
     releaseLockFile(mLock,recycledNonce);
     assert.equal(existsSync(mLock),false);
 
-    // Filesystems without hard-link support fall back to exclusive create cleanly
-    const noLinkNonce=acquireLockFile(mLock,{busyMessage:'busy',linkFn:()=>{const err=new Error('no links');err.code='EPERM';throw err;}});
-    assert.equal(JSON.parse(readFileSync(mLock,'utf8')).nonce,noLinkNonce);
-    releaseLockFile(mLock,noLinkNonce);
-    assert.equal(existsSync(mLock),false);
+    // Filesystems without hard-link support (including Windows Node 24 exFAT EISDIR) fall back to exclusive create cleanly
+    for(const code of ['EPERM','EISDIR']){
+      const noLinkNonce=acquireLockFile(mLock,{busyMessage:'busy',linkFn:()=>{const err=new Error('no links');err.code=code;throw err;}});
+      assert.equal(JSON.parse(readFileSync(mLock,'utf8')).nonce,noLinkNonce);
+      releaseLockFile(mLock,noLinkNonce);
+      assert.equal(existsSync(mLock),false);
+    }
 
     // Symlinked lock files are rejected without following targets
     const decoy=join(s.root,'decoy.txt');

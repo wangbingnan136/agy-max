@@ -78,10 +78,16 @@ test('createCompatRulesStore refreshes over HTTP, verifies on disk read, and bum
     assert.notEqual(hashOf(baseSrc), hashOf(ruledSrc), 'updating compat rules changes buildHash for automatic hot reload');
     assert.match(ruledSrc, /globalThis\.__agyCompatRules=/);
 
-    // Tamper on disk -> read() rejects tampered file and returns empty rules cleanly
+    // Tamper on disk -> read() rejects tampered file, surfaces error once in status(), and returns empty rules cleanly
     writeFileSync(store2.rulesPath, '{"format":1,"kind":"agy-max-compat-rules","version":"tampered"}');
-    const store3 = createCompatRulesStore({ dataDir: dir, trustedKeys: signer.keys, rulesUrl: url, fetcher });
+    const warnings = [];
+    const store3 = createCompatRulesStore({ dataDir: dir, trustedKeys: signer.keys, rulesUrl: url, fetcher, onError: msg => warnings.push(msg) });
     assert.equal(store3.read().version, '');
+    assert.equal(store3.read().version, '');
+    assert.equal(warnings.length, 1);
+    assert.match(store3.status().error, /签名无效/);
+    store3.importSigned(v1, v1Sig);
+    assert.equal(store3.status().error, undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

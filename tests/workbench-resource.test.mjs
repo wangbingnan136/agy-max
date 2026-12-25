@@ -163,3 +163,12 @@ test('catalog timeout requires the same request and response, not an adjacent wa
     request + request, patchWorkbenchScript(request).body
   ]) assert.equal(patchWorkbenchScript(input).i18nTimeoutPatched, false);
 });
+
+test('2.43 cancellable catalog loader shares the timeout floor and preserves disabled deadlines', () => {
+  const src = '(function(){async function catalog(a,b,c,d,f,g=!0){let l={credentials:"same-origin"};if(d>0){let r=AbortSignal.timeout(d);l.signal=AbortSignal.any([f,r])}else{let m=new AbortController;setTimeout(()=>{m.abort()},d)}console.warn("[i18n] Failed to fetch catalog for locale")}}).call(this);';
+  const result = patchWorkbenchScript(src);
+  assert.equal(result.i18nTimeoutPatched, true);
+  assert.ok(result.body.includes('if(d>0)d=Math.max(d,30000);'));
+  assert.equal(patchWorkbenchScript(src.replace('catalog for locale', 'other resource')).i18nTimeoutPatched, false);
+  assert.equal(patchWorkbenchScript(src.replace('AbortSignal.any', 'something')).i18nTimeoutPatched, false);
+});

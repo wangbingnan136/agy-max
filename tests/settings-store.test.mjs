@@ -142,6 +142,16 @@ test('saving a setting uses one valid snapshot and never replaces unreadable pre
   writeFileSync(path,'{broken');
   assert.throws(() => store.set({ enabled:true }));
   assert.equal(readFileSync(path,'utf8'),'{broken');
+
+  // Corrupt settings.json emits a deduplicated warning on get() without overwriting the file, and resets once repaired
+  const readErrors = [];
+  const watchedStore = createSettingsStore(dir, { onReadError: err => readErrors.push(err?.message || String(err)) });
+  assert.equal(watchedStore.get().enabled, DEFAULT_SETTINGS.enabled);
+  assert.equal(watchedStore.get().enabled, DEFAULT_SETTINGS.enabled);
+  assert.equal(readErrors.length, 1);
+  assert.equal(readFileSync(path, 'utf8'), '{broken');
+  writeFileSync(path, JSON.stringify({ enabled: false }));
+  assert.equal(watchedStore.get().enabled, false);
 });
 
 test('account switch advances quotaEpoch and quotaSince and drops stale or degraded quota snapshots', context => {

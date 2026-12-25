@@ -178,9 +178,13 @@ if (isMain()) {
       return {
         healthy: health.healthy,
         sidecarReady: true,
+        hasConsole: true,
         compatibilityError: health.compatibilityError || '',
         needsReload: health.needsReload === true,
         clientVersion: health.clientVersion || '',
+        capabilities: health.capabilities || null,
+        pluginFaults: health.pluginFaults || {},
+        compatRules: health.compatRules || null,
         connected: Boolean(health.connected),
         enabled: current.enabled !== false,
         language: current.language || 'zh-CN',
@@ -190,6 +194,17 @@ if (isMain()) {
         update: updateStatus(paths.home, { recoveryScheduled: (await reconcileInstallRecovery(paths.home)).scheduled })
       };
     },
+    onListModules: opts => stop.listModules(opts),
+    onModuleAction: payload => stop.moduleAction(payload),
+    onGetSettings: () => settings.get(),
+    onUpdateSettings: patch => {
+      const prev = settings.get();
+      const next = settings.set(patch);
+      try { stop.settingsChanged?.(prev, patch); } catch {}
+      void stop.check?.();
+      return next;
+    },
+    onRefreshCompatRules: () => stop.refreshCompatRules(),
     onToggle: async ({ enabled } = {}) => {
       const prev = settings.get();
       const next = settings.set({ enabled: Boolean(enabled) });

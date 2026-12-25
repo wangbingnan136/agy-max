@@ -85,6 +85,7 @@ test('building a release in a checkout excludes untracked drafts from both archi
   run('init', '-q');
   run('add', '--all');
   writeFileSync(join(checkout, 'docs', 'local-draft.md'), 'not for release');
+  assert.equal(collectPackage(checkout).files.some(file => file.path === 'docs/local-draft.md'), false);
   const { bundle: pkg, zip } = JSON.parse(execFileSync(process.execPath, [join(checkout, 'scripts/build-release.mjs'), temp]));
   assert.equal(decodePackage(readFileSync(join(temp, pkg))).files.some(file => file.path === 'docs/local-draft.md'), false);
   assert.equal(readFileSync(join(temp, zip)).includes('docs/local-draft.md'), false);

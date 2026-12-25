@@ -1791,3 +1791,34 @@ test('poll diagnostics also redact error metadata before limiting output', () =>
     assert.doesNotMatch(sanitizePollError(error), /fixture-metadata-value/);
   }
 });
+
+test('native source accepts only local binding identifiers from the declaration cache', () => {
+  const origin = 'http://127.0.0.1:5010';
+  const clean = nativeSource(origin, ['_$name', 'component2']);
+  const mixed = nativeSource(origin, ['_$name', 'bad-name', { name: 'invalid' }, 'component2', '_$name', null, ' ']);
+  assert.ok(clean.includes('_$name'));
+  assert.ok(clean.includes('component2'));
+  assert.equal(mixed === clean, true);
+  assert.equal(nativeSource(origin, {}) === nativeSource(origin, []), true);
+});
+
+test('injected settings and compatibility data survive script delimiters and Unicode separators', () => {
+  const origin = 'http://127.0.0.1:5010';
+  const value = 'safe</script>value<&>"\\\n\u2028\u2029';
+  const source = nativeSource(origin, [], { initialSettings: { label: value }, initialGlobals: { testLabel: value } });
+  assert.equal(source.includes('safe</script>value'), false);
+  const ctx = vm.createContext({ location: { origin }, document: {}, setTimeout() {} });
+  ctx.window = ctx.top = ctx;
+  vm.runInContext(source, ctx);
+  assert.equal(ctx.__agyInitialSettings.label, value);
+  assert.equal(ctx.testLabel, value);
+});
+
+test('teardown supports declared disposal only, without interpolating expressions', () => {
+  const source = nativeSource('https://localhost', [], {
+    staleGlobals: ['__owned', '__legacy'],
+    clientTeardown: ['globalThis.__owned?.dispose?.()', 'globalThis.__legacy?.dispose()', 'unexpectedManifestExpression()']
+  });
+  assert.ok(source.includes('"dispose":["__owned","__legacy"]'));
+  assert.ok(!source.includes('unexpectedManifestExpression'));
+});

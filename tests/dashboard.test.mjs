@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeGeneration } from '../lib/database.mjs';
 import { requestEvents } from '../lib/analytics.mjs';
-import { annotateCacheAnomalies, dateRange, isAuxiliaryRequest, isTransientEligibilityError, modelIdentity, modelDisplayName, requestQuotaPoolKey, resolveWeeklyQuotaWindow, summarizeRequests, subscriptionIdentity, distributionModels, timestampToMs, trackStall, classifyRetryReason, newErrorSince } from '../lib/dashboard.mjs';
+import { annotateCacheAnomalies, dateRange, isAuxiliaryRequest, isTransientEligibilityError, modelIdentity, modelDisplayName, requestQuotaPoolKey, resolveModelAlias, resolveWeeklyQuotaWindow, setCompatModelAliases, summarizeRequests, subscriptionIdentity, distributionModels, timestampToMs, trackStall, classifyRetryReason, newErrorSince } from '../lib/dashboard.mjs';
 test('calendar ranges use local midnight and a Monday week boundary',()=>{
  const now=+new Date(2026,10,13,12,30),midnight=+new Date(2026,10,13);
  assert.deepEqual(dateRange('today',now),{start:midnight,end:now});
@@ -451,4 +451,78 @@ test('decodeGeneration and requestEvents preserve usage field 4 cacheWriteTokens
   assert.equal(sum.models[0].cacheWriteTokens, 18500);
   // cacheHitPercent includes cacheWriteTokens in denominator: 82000 / (1200 + 18500 + 82000) = 80.6%
   assert.equal(sum.cacheHitPercent, 80.6);
+});
+
+test('resolveModelAlias maps MODEL_PLACEHOLDER_* strings, hides unknown placeholders, and honors compatRules modelAliases', () => {
+  try {
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M532'), 'Gemini Neon (High)');
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M535-tiered'), 'Gemini Neon (XHigh)');
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M556'), 'Gemini Helium (High)');
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M667'), 'Orchestrator (Carbon)');
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M400'), 'Claude Opus 5.5 (Low)');
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M999'), '');
+    assert.equal(modelDisplayName('MODEL_PLACEHOLDER_M999'), '');
+    assert.deepEqual(modelIdentity('MODEL_PLACEHOLDER_M532'), { id: 'gemini-neon', effort: 'high' });
+    assert.equal(requestQuotaPoolKey('MODEL_PLACEHOLDER_M532'), 'gemini');
+    assert.equal(requestQuotaPoolKey('MODEL_PLACEHOLDER_M400'), 'claude');
+    assert.equal(requestQuotaPoolKey('MODEL_PLACEHOLDER_M999'), '');
+
+    // Hot-updated compatRules.modelAliases overrides built-in map and unlocks new placeholders
+    setCompatModelAliases({ MODEL_PLACEHOLDER_M999: 'Gemini Krypton (High)', MODEL_PLACEHOLDER_M532: 'Gemini Neon Custom (High)' });
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M999'), 'Gemini Krypton (High)');
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M999-canary'), 'Gemini Krypton (High)');
+    assert.equal(resolveModelAlias('MODEL_PLACEHOLDER_M532'), 'Gemini Neon Custom (High)');
+
+    // decodeGeneration resolves placeholder names and drops unknown placeholders instead of leaking them
+    const varint = n => { const out = []; let v = n; while (v >= 0x80) { out.push((v & 0x7f) | 0x80); v >>>= 7; } out.push(v); return out; };
+    const fieldVarint = (num, val) => [...varint((num << 3) | 0), ...varint(val)];
+    const fieldBytes = (num, bytes) => [...varint((num << 3) | 2), ...varint(bytes.length), ...bytes];
+    const knownGen = decodeGeneration(Uint8Array.from(fieldBytes(1, [...fieldVarint(3, 1532), ...fieldBytes(21, [...Buffer.from('MODEL_PLACEHOLDER_M532')])])));
+    assert.equal(knownGen.modelName, 'Gemini Neon Custom (High)');
+    const unknownGen = decodeGeneration(Uint8Array.from(fieldBytes(1, [...fieldVarint(3, 1556), ...fieldBytes(21, [...Buffer.from('MODEL_PLACEHOLDER_M998')])])));
+    assert.equal(unknownGen.modelName, 'Gemini Helium (High)');
+    const alternate = decodeGeneration(Uint8Array.from(fieldBytes(1, [
+      ...fieldVarint(3, 1556), ...fieldBytes(21, [...Buffer.from('MODEL_PLACEHOLDER_M998')]),
+      ...fieldBytes(19, [...Buffer.from('Claude Opus 5.5')])
+    ])));
+    assert.equal(alternate.modelName, 'Claude Opus 5.5');
+    assert.equal(unknownGen.modelEnum, 1556);
+  } finally {
+    setCompatModelAliases(null);
+  }
+});
+
+test('custom execution metadata overrides generic orchestrator labels without changing the planner', () => {
+  const wrap = 'Orchestrator (Neon)';
+  for (const [id, pool] of [[1402, 'claude'], [1427, 'carbon'], [1417, 'argon'], [1525, 'gemini']]) {
+    const [event] = requestEvents({ generations: [{ modelName: wrap, modelEnum: id, executionModelEnum: id, outputTokens: 30 }] }, 'cid');
+    assert.equal(event.executionModelEnum, id);
+    assert.equal(requestQuotaPoolKey(event.model, true, true, event.role), pool);
+    assert.equal(requestQuotaPoolKey(wrap, true, true, 'execution', id), pool);
+  }
+  const [actual] = requestEvents({ generations: [{ modelName: 'Claude Opus 5.5', role: 'execution', executionModelEnum: 1427 }] }, 'cid');
+  assert.equal(actual.model, 'Claude Opus 5.5');
+  assert.equal(requestQuotaPoolKey(wrap, true, true, 'planner', 1402), 'gemini');
+  const rows = summarizeRequests([{model:'MODEL_PLACEHOLDER_M99999', timestampMs:3, outputTokens:15}], { start:0,end:5 });
+  assert.equal(rows.models[0].id, 'unknown');
+  assert.equal(rows.models[0].tokens, 15);
+});
+test('Orchestrator bills each executor separately without reclassifying the planner', () => {
+  const base = { modelName: 'Orchestrator (Neon)', outputTokens: 5, role: 'execution' };
+  const events = requestEvents({ generations: [
+    { ...base, role: 'planner', executionModelEnum: 1400 },
+    { ...base, executionModelEnum: 1400 },
+    { ...base, executionModelEnum: 1427 },
+    { ...base, modelName: 'Gemini Argon (High)', executionModelEnum: 1400 },
+    { ...base, responseModel: 'Claude Sonnet 5.5', executionModelEnum: 99001 }
+  ] }, 'switch');
+  assert.deepEqual(events.map(e => e.model), [
+    'Orchestrator (Neon)', 'Claude Opus 5.5 (Low)', 'Gemini Carbon (High)', 'Gemini Argon (High)', 'Claude Sonnet 5.5'
+  ]);
+  assert.equal(events[1].executionModelEnum, 1400);
+  assert.equal(requestQuotaPoolKey(base.modelName, true, true, 'execution', 1400), 'claude');
+  assert.equal(requestQuotaPoolKey(base.modelName, true, true, 'execution', 1427), 'carbon');
+  assert.equal(requestQuotaPoolKey(base.modelName, true, true, 'execution', 1417), 'argon');
+  assert.equal(requestQuotaPoolKey(base.modelName, true, true, 'execution', 99001), '');
+  assert.equal(requestQuotaPoolKey('Orchestrator (Carbon)', true, true, 'planner', 1400), 'carbon');
 });

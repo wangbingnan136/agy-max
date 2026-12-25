@@ -28,7 +28,7 @@
   </p>
 </div>
 
-**v1.6.7 fixes a startup failure on Antigravity 2.43.0.** Check for updates in the Max panel. If you see `UP (xW,QJc)`, extract the [ZIP](https://github.com/wangbingnan136/agy-max/releases/download/v1.6.7/agy-max-v1.6.7.zip), install over your current copy and restart Antigravity. [Release notes](docs/releases/v1.6.7.md#english)
+**v1.7.0 reduces reliance on Antigravity’s internal UI.** Max ships 18 controls and isolates plugin rendering failures so other panels can keep working. Update the core, then choose **Update all** in the Plugin Center. [Release notes and upgrade instructions](docs/releases/v1.7.0.md#english)
 
 Colab SSH hosts: use Colab as a temporary SSH GPU host with its workspace, checkpoints and results persisted on Google Drive. Shutdown is manual by default. [Setup and runtime recovery guide (Chinese)](docs/colab-workspace.md).
 
@@ -189,6 +189,14 @@ Every setting applies live in **Antigravity Max -> Settings** and saves automati
 ---
 
 ## Changelog
+
+### v1.7.0
+
+- Built-in controls reduce startup failures when Antigravity changes its UI.
+- The Sidecar console shows missing capabilities, manages plugins and refreshes signed compatibility rules. Panel refreshes preserve edits in progress.
+- Companion plugins use the configured executor in the model matrix and the actual executor for pricing and quota. They also fix duplicate navigation dots and pricing errors.
+
+[Full v1.7.0 release notes](docs/releases/v1.7.0.md#english)
 
 ### v1.6.7
 

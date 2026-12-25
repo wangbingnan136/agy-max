@@ -28,7 +28,7 @@
   </p>
 </div>
 
-**v1.6.7 修复了 Antigravity 2.43.0 上 Max 无法启动的问题。** 面板能打开时可直接检查更新。若出现 `UP (xW,QJc)`，请[下载 ZIP](https://github.com/wangbingnan136/agy-max/releases/download/v1.6.7/agy-max-v1.6.7.zip) 解压后覆盖安装，再重启 Antigravity。[发布说明](docs/releases/v1.6.7.md#中文)
+**v1.7.0 减少了 Max 对 Antigravity 内部界面的依赖。** Max 自带 18 个常用组件，单个插件渲染失败时，其他面板可以继续工作。升级核心后，请在插件中心选择「全部更新」。[发布说明与覆盖安装](docs/releases/v1.7.0.md#中文)
 
 Colab SSH 主机：把 Colab 当作临时 GPU 主机，使用 Google Drive 保存工作目录、检查点与结果，默认手动关机。[使用说明与换机恢复](docs/colab-workspace.md)。
 
@@ -189,6 +189,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ---
 
 ## 更新日志
+
+### v1.7.0
+
+- 自带常用界面组件，减少 Antigravity 更新后因控件改名而无法启动的情况。
+- 独立管理台可显示缺失能力、管理插件和刷新签名兼容规则。面板刷新时保留正在编辑的内容。
+- 配套插件支持自定义执行模型的展示、计价和额度归类，并修复重复导航圆点和单价页报错。
+
+[完整 v1.7.0 发布说明](docs/releases/v1.7.0.md#中文)
 
 ### v1.6.7
 

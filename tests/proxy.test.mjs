@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   DEFAULT_PROXY_BYPASS,
+  buildSocks5ConnectPacket,
   createProxyFetcher,
   httpsRequestThroughProxy,
   isValidProxyBypass,
@@ -241,4 +242,30 @@ for (const status of [200, 503]) test(`CONNECT tunnel closes after ${status === 
     clearTimeout(timer);
     await res.body.cancel().catch(() => {});
   }
+});
+
+test('buildSocks5ConnectPacket encodes IPv4, IPv6, IDN punycode, and rejects invalid hosts or ports', () => {
+  const v4 = buildSocks5ConnectPacket('127.0.0.1', 443);
+  assert.deepEqual([...v4], [0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, 0x01, 0xbb]);
+
+  const v6 = buildSocks5ConnectPacket('[::1]', 8443);
+  assert.equal(v6.length, 22);
+  assert.deepEqual([...v6.subarray(0, 4)], [0x05, 0x01, 0x00, 0x04]);
+  assert.equal(v6[19], 1);
+  assert.equal(v6.readUInt16BE(20), 8443);
+
+  const v6Mapped = buildSocks5ConnectPacket('[::ffff:192.0.2.1%en0]', 80);
+  assert.equal(v6Mapped.length, 22);
+  assert.deepEqual([...v6Mapped.subarray(14, 20)], [0xff, 0xff, 192, 0, 2, 1]);
+
+  const idn = buildSocks5ConnectPacket('例え.jp', 443);
+  assert.equal(idn[3], 0x03);
+  const ascii = idn.subarray(5, 5 + idn[4]).toString('ascii');
+  assert.equal(ascii, 'xn--r8jz45g.jp');
+  assert.equal(idn.readUInt16BE(5 + idn[4]), 443);
+
+  assert.throws(() => buildSocks5ConnectPacket('a'.repeat(256), 443), /255/);
+  assert.throws(() => buildSocks5ConnectPacket('bad host', 443), /主机名无效/);
+  assert.throws(() => buildSocks5ConnectPacket('example.com', 0), /端口无效/);
+  assert.throws(() => buildSocks5ConnectPacket('example.com', 70000), /端口无效/);
 });

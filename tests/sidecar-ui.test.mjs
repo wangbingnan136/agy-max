@@ -561,3 +561,101 @@ test('Sidecar Aux Pane exposes master switch to re-enable Antigravity Max from s
     await close();
   }
 });
+
+test('Sidecar standalone management console enforces auth, validates module actions, filters settings, and refreshes compat rules', async () => {
+  const port = await allocatePort();
+  const actions = [];
+  let savedSettings = { extraPluginSetting: 'private', enabled: true, language: 'zh-CN', coldStartReopen: true, autoCheckUpdates: true, autoInstallUpdates: false };
+  const close = await startSidecarWebUi({
+    port,
+    token: 'tok-console',
+    version: '1.6.7',
+    getStatus: async () => ({
+      healthy: true,
+      hasConsole: true,
+      enabled: savedSettings.enabled,
+      language: savedSettings.language,
+      capabilities: { uiSource: 'builtin', core: { requestPipeline: true, conversationMenu: false }, degraded: ['conversationMenu'] },
+      compatRules: { loaded: true, version: '2026.12.25.1' }
+    }),
+    onListModules: async ({ refresh }) => ({ ok: true, refreshed: refresh, modules: [{ id: 'demo-pack', active: true, installedVersion: '1.0.0' }] }),
+    onModuleAction: async payload => { actions.push(payload); return { ok: true, action: payload.action, id: payload.id }; },
+    onGetSettings: () => savedSettings,
+    onUpdateSettings: patch => { savedSettings = { ...savedSettings, ...patch }; return savedSettings; },
+    onRefreshCompatRules: async () => ({ ok: true, updated: true, version: '2026.12.26.0' })
+  });
+  const headers = {
+    Host: `127.0.0.1:${port}`,
+    Origin: `http://127.0.0.1:${port}`,
+    'Sec-Fetch-Site': 'same-origin',
+    'Content-Type': 'application/json',
+    'x-sidecar-token': 'tok-console'
+  };
+  try {
+    const html = await rawHttpRequest({ port, path: '/?token=tok-console' });
+    assert.equal(html.status, 200);
+    assert.ok(html.body.includes('id="sidecar-console"'));
+    assert.ok(html.body.includes('id="sc-rules-refresh"'));
+
+    // Unauthorized GET rejected
+    assert.equal((await rawHttpRequest({ port, path: '/api/modules' })).status, 401);
+    assert.equal((await rawHttpRequest({ port, path: '/api/settings' })).status, 401);
+
+    // Authorized GET /api/modules?refresh=1
+    const mods = await rawHttpRequest({ port, path: '/api/modules?refresh=1', headers: { Host: headers.Host, 'x-sidecar-token': 'tok-console' } });
+    assert.equal(mods.status, 200);
+    assert.equal(JSON.parse(mods.body).refreshed, true);
+
+    // Validation blocks bad action and bad module id
+    const badAct = await rawHttpRequest({ port, method: 'POST', path: '/api/modules/action', headers, body: JSON.stringify({ action: 'exec', id: 'demo-pack' }) });
+    assert.equal(badAct.status, 400);
+    const badId = await rawHttpRequest({ port, method: 'POST', path: '/api/modules/action', headers, body: JSON.stringify({ action: 'install', id: '../evil' }) });
+    assert.equal(badId.status, 400);
+
+    // Valid install action succeeds
+    const goodAct = await rawHttpRequest({ port, method: 'POST', path: '/api/modules/action', headers, body: JSON.stringify({ action: 'install', id: 'demo-pack' }) });
+    assert.equal(goodAct.status, 200);
+    assert.deepEqual(actions, [{ action: 'install', id: 'demo-pack', purgeData: false }]);
+
+    // Settings update filters out non-allowlisted keys
+    const setRes = await rawHttpRequest({ port, method: 'POST', path: '/api/settings', headers, body: JSON.stringify({ language: 'en', secretHack: 'nope' }) });
+    assert.equal(setRes.status, 200);
+    assert.equal(savedSettings.language, 'en');
+    assert.equal(Object.hasOwn(JSON.parse(setRes.body).settings, 'extraPluginSetting'), false);
+    const getRes = await rawHttpRequest({ port, path: '/api/settings', headers });
+    assert.equal(Object.hasOwn(JSON.parse(getRes.body), 'extraPluginSetting'), false);
+    delete savedSettings.language;
+    const noLanguage = await rawHttpRequest({ port, method:'POST', path:'/api/settings', headers, body: JSON.stringify({ language:'en' }) });
+    assert.equal(noLanguage.status, 409);
+    assert.equal(Object.hasOwn(savedSettings, 'language'), false);
+    for (const route of ['/api/modules/action', '/api/settings', '/api/compat-rules/refresh']) {
+      assert.equal((await rawHttpRequest({port, method:'POST', path:route, body:'{}'})).status, 401);
+    }
+    assert.equal(Object.hasOwn(savedSettings, 'secretHack'), false);
+
+    // Hot-refresh compat rules
+    const rulesRes = await rawHttpRequest({ port, method: 'POST', path: '/api/compat-rules/refresh', headers, body: '{}' });
+    assert.equal(rulesRes.status, 200);
+    assert.deepEqual(JSON.parse(rulesRes.body), { ok: true, updated: true, version: '2026.12.26.0' });
+  } finally {
+    await close();
+  }
+});
+
+test('management requests require a token and a matching local authority before dispatch', async t => {
+  const port = await allocatePort();
+  let updates = 0;
+  const close = await startSidecarWebUi({
+    port, token: 'local-test', onUpdateSettings: () => { updates++; return {}; }
+  });
+  t.after(close);
+  const post = headers => rawHttpRequest({ port, method: 'POST', path: '/api/settings', headers, body: '{}' });
+  const headers = { 'x-sidecar-token': 'local-test' };
+  assert.equal((await post({})).status, 401);
+  assert.equal((await post({ ...headers, Host: 'localhost:' + (port === 5010 ? 5011 : 5010) })).status, 403);
+  assert.equal((await post({ ...headers, Host: 'agy-max--inspector-100', Origin: 'plugin://agy-max--inspector-200' })).status, 403);
+  assert.equal((await rawHttpRequest({ port, method: 'POST', path: '/preload.js' })).status, 401);
+  assert.equal(updates, 0);
+  assert.equal((await post(headers)).status, 200);
+  assert.equal(updates, 1);
+});

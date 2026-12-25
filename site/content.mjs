@@ -277,19 +277,29 @@ export const SITE_CONTENT = {
       copyCmdLabel: '复制命令',
       links: [
         { label: '前往 GitHub Releases 下载 ZIP', href: RELEASES_URL },
-        { label: 'v1.6.7 完整发布说明', href: `${REPO_URL}/blob/main/docs/releases/v1.6.7.md#中文` },
+        { label: 'v1.7.0 完整发布说明', href: `${REPO_URL}/blob/main/docs/releases/v1.7.0.md#中文` },
         { label: '阅读 Agent 安装规范', href: INSTALL_GUIDE_URL },
         { label: '查看 Prism 兼容说明', href: PRISM_DOC_URL }
       ]
     },
     changelog: {
       heading: '更新日志',
-      subheading: '坚定紧跟官方每一次发版第一时间同步适配，每次发布均附带 SHA-256 校验与全量单元测试。',
+      subheading: '查看每个版本的兼容性改进、功能变化和升级说明。',
       allReleasesLabel: '在 GitHub 查看全部版本',
       entries: [
         {
-          version: 'v1.6.7',
+          version: 'v1.7.0',
           tag: '最新',
+          title: '减少 Antigravity 更新对 Max 的影响',
+          highlights: [
+            'Max 自带 18 个常用界面组件，降低客户端更新后面板打不开的风险。',
+            '单个插件渲染出错时，其他区域仍可使用。独立管理台支持查看缺失能力和刷新签名兼容规则。',
+            '更新核心后，请在插件中心选择「全部更新」，获得配套的执行模型和额度统计修复。'
+          ]
+        },
+        {
+          version: 'v1.6.7',
+          tag: '',
           title: '修复 Antigravity 2.43.0 上的启动错误',
           highlights: [
             'Max 现在能区分设置行和输入框，解决了出现 UP (xW,QJc) 报错后面板无法打开的问题。',
@@ -845,19 +855,29 @@ export const SITE_CONTENT = {
       copyCmdLabel: 'Copy command',
       links: [
         { label: 'Download ZIP on GitHub Releases', href: RELEASES_URL },
-        { label: 'Full v1.6.7 release notes', href: `${REPO_URL}/blob/main/docs/releases/v1.6.7.md#english` },
+        { label: 'Full v1.7.0 release notes', href: `${REPO_URL}/blob/main/docs/releases/v1.7.0.md#english` },
         { label: 'Read Agent installation guide', href: INSTALL_GUIDE_URL },
         { label: 'View Prism compatibility notes', href: PRISM_DOC_URL }
       ]
     },
     changelog: {
       heading: 'Changelog',
-      subheading: 'Firmly committed to tracking every official Antigravity release right away, shipped with SHA-256 bundles and full unit tests.',
+      subheading: 'Compatibility improvements, feature changes and upgrade instructions for each release.',
       allReleasesLabel: 'View all releases on GitHub',
       entries: [
         {
-          version: 'v1.6.7',
+          version: 'v1.7.0',
           tag: 'Latest',
+          title: 'Fewer disruptions when Antigravity updates',
+          highlights: [
+            'Max ships 18 UI components to reduce startup failures when Antigravity changes its controls.',
+            'Plugin render errors stay local. Check missing capabilities and refresh signed compatibility rules in the Sidecar console.',
+            'After updating Max, choose Update all in the Plugin Center for matching executor and quota fixes.'
+          ]
+        },
+        {
+          version: 'v1.6.7',
+          tag: '',
           title: 'Startup fix for Antigravity 2.43.0',
           highlights: [
             'Max now distinguishes settings rows from text inputs, fixing the UP (xW,QJc) error that prevented the panel from opening.',

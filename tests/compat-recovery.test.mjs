@@ -80,7 +80,7 @@ test('createCompatibilityRecoveryCoordinator installs same-major updates, preven
   }
 });
 
-test('startNativeIntegration stops re-injecting on hard compatibility failure, notifies sidecar recovery once, and resets when healthy', async () => {
+for (const signed of [false, true]) test((signed ? '[signed rules] ' : '') + 'startNativeIntegration stops re-injecting on hard compatibility failure, notifies sidecar recovery once, and resets when healthy', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-compat-e2e-'));
   const portFile = join(dir, 'port');
   writeFileSync(portFile, '12345\n');
@@ -103,8 +103,18 @@ test('startNativeIntegration stops re-injecting on hard compatibility failure, n
   });
 
   settings.set({ autoInstallUpdates: true });
-  const buildHash = nativeSource(origin).match(/__agyNativeBuildHash="([0-9a-f]+)"/)[1];
+  let rules = signed ? { version: '1', selectors: {}, modelAliases: {} } : {};
+  const compatRulesStore = {
+    read: () => rules,
+    refresh: async () => {
+      rules = { version: '2', selectors: { conversationView: ['.new-view'] }, modelAliases: {} };
+      return { updated: true, version: rules.version };
+    }
+  };
+  const buildHash = nativeSource(origin, [], { compatRules: rules }).match(/__agyNativeBuildHash="([0-9a-f]+)"/)[1];
+  const compatibilityMessages = [];
   const rendererGlobals = {
+    __agyPowertoolsHost: raw => compatibilityMessages.push(JSON.parse(raw)),
     location: { origin },
     document: { readyState: 'complete', head: {}, body: {}, getElementById: () => ({ firstElementChild: {} }) },
     ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }) },
@@ -134,6 +144,7 @@ test('startNativeIntegration stops re-injecting on hard compatibility failure, n
       }
     });
     stop = startNativeIntegration({
+      compatRulesStore,
       parseSessionData: () => ({}),
       portFile,
       dataDir: join(dir, 'data'),
@@ -158,7 +169,7 @@ test('startNativeIntegration stops re-injecting on hard compatibility failure, n
             if (expr.includes('navigator.userAgent') && expr.includes('isHub')) {
               return { result: { value: { ua: 'Mozilla/5.0 Antigravity/2.42.0', isHub: true, title: 'Antigravity' } } };
             }
-            if (expr.includes(`__agyNativeBuildHash=${JSON.stringify(buildHash)}`)) {
+            if (expr.includes('__agyNativeBuildHash=')) {
               evalCount += 1;
               vm.runInContext(expr, rendererCtx);
               return {};
@@ -177,6 +188,9 @@ test('startNativeIntegration stops re-injecting on hard compatibility failure, n
     await stop.ready;
     assert.equal(evalCount, 1);
     assert.equal(rendererGlobals.__agyCompatibilityBlocked, true);
+    assert.equal(compatibilityMessages.length, 1, 'the window reports a failure before the next background poll');
+    assert.equal(compatibilityMessages[0].method, 'native.compatBlocked');
+    assert.equal(compatibilityMessages[0].error, rendererGlobals.__agyCompatibilityError);
 
     // First poll sees compatBlocked=true -> does NOT re-inject, logs once, triggers auto-update
     await stop.check();
@@ -204,6 +218,12 @@ test('startNativeIntegration stops re-injecting on hard compatibility failure, n
     await stop.check();
     assert.equal(recoveryCalls, 1);
     assert.equal(installs[0].canStart(), false);
+    await stop.check();
+    assert.equal(evalCount, 1, 'stable healthy client must remain mounted');
+    await stop.refreshCompatRules();
+    await stop.check();
+    assert.equal(evalCount, 2, 'changed rules must reach an already healthy client');
+    assert.equal(rendererGlobals.__agyCompatRules.version, '2');
   } finally {
     recovery.dispose();
     await stop?.();

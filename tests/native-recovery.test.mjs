@@ -1813,3 +1813,12 @@ test('injected settings and compatibility data survive script delimiters and Uni
   assert.equal(ctx.__agyInitialSettings.label, value);
   assert.equal(ctx.testLabel, value);
 });
+
+test('teardown supports declared disposal only, without interpolating expressions', () => {
+  const source = nativeSource('https://localhost', [], {
+    staleGlobals: ['__owned', '__legacy'],
+    clientTeardown: ['globalThis.__owned?.dispose?.()', 'globalThis.__legacy?.dispose()', 'unexpectedManifestExpression()']
+  });
+  assert.ok(source.includes('"dispose":["__owned","__legacy"]'));
+  assert.ok(!source.includes('unexpectedManifestExpression'));
+});

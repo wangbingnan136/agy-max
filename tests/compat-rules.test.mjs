@@ -69,6 +69,12 @@ test('createCompatRulesStore refreshes over HTTP, verifies on disk read, and bum
     assert.equal(res.version, '2026.12.25.1');
     assert.equal(store.status().loaded, true);
 
+    assert.equal((await store.refresh()).updated, false);
+    const revised = Buffer.from(JSON.stringify({ ...JSON.parse(v1), modelAliases: { M: 'Renamed' } }));
+    const sameVersion = createCompatRulesStore({ dataDir: dir, trustedKeys: signer.keys, rulesUrl: url,
+      fetcher: async target => new Response(target === url ? revised : JSON.stringify(signer.sign(revised))) });
+    assert.equal((await sameVersion.refresh()).updated, true, 'same version with new content must reload');
+    assert.equal(sameVersion.read().modelAliases.M, 'Renamed');
     const store2 = createCompatRulesStore({ dataDir: dir, trustedKeys: signer.keys, rulesUrl: url, fetcher });
     assert.equal(store2.read().version, '2026.12.25.1');
 

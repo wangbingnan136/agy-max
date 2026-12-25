@@ -565,7 +565,7 @@ test('Sidecar Aux Pane exposes master switch to re-enable Antigravity Max from s
 test('Sidecar standalone management console enforces auth, validates module actions, filters settings, and refreshes compat rules', async () => {
   const port = await allocatePort();
   const actions = [];
-  let savedSettings = { enabled: true, language: 'zh-CN', coldStartReopen: true, autoCheckUpdates: true, autoInstallUpdates: false };
+  let savedSettings = { extraPluginSetting: 'private', enabled: true, language: 'zh-CN', coldStartReopen: true, autoCheckUpdates: true, autoInstallUpdates: false };
   const close = await startSidecarWebUi({
     port,
     token: 'tok-console',
@@ -621,6 +621,16 @@ test('Sidecar standalone management console enforces auth, validates module acti
     const setRes = await rawHttpRequest({ port, method: 'POST', path: '/api/settings', headers, body: JSON.stringify({ language: 'en', secretHack: 'nope' }) });
     assert.equal(setRes.status, 200);
     assert.equal(savedSettings.language, 'en');
+    assert.equal(Object.hasOwn(JSON.parse(setRes.body).settings, 'extraPluginSetting'), false);
+    const getRes = await rawHttpRequest({ port, path: '/api/settings', headers });
+    assert.equal(Object.hasOwn(JSON.parse(getRes.body), 'extraPluginSetting'), false);
+    delete savedSettings.language;
+    const noLanguage = await rawHttpRequest({ port, method:'POST', path:'/api/settings', headers, body: JSON.stringify({ language:'en' }) });
+    assert.equal(noLanguage.status, 409);
+    assert.equal(Object.hasOwn(savedSettings, 'language'), false);
+    for (const route of ['/api/modules/action', '/api/settings', '/api/compat-rules/refresh']) {
+      assert.equal((await rawHttpRequest({port, method:'POST', path:route, body:'{}'})).status, 401);
+    }
     assert.equal(Object.hasOwn(savedSettings, 'secretHack'), false);
 
     // Hot-refresh compat rules

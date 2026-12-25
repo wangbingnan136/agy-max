@@ -201,3 +201,14 @@ test('adapter.dom resolves hot-updatable compat-rules selectors and unified curr
   assert.equal(dom.currentFiber(altEl), altFiber);
   assert.equal(dom.walkFiber(altEl, f => f === staleRoot), staleRoot);
 });
+
+test('stateful plugin settings and tab bodies keep their component identity across parent updates', () => {
+  const body = panelsSrc.slice(panelsSrc.indexOf('const PluginErrorCard='), panelsSrc.indexOf('function Settings('));
+  const ctx = vm.createContext({ R: { Component: class {} }, h: (type, props, child) => ({ type, props, child }) });
+  const render = vm.runInContext('(() => {' + body + ';return SettingsGroupBody;})()', ctx);
+  function update() {
+    const group = render({ moduleId: 'demo', groupId: 'one', renderGroup: () => 'draft' });
+    return group.type(group.props).child.type;
+  }
+  assert.equal(update(), update());
+});

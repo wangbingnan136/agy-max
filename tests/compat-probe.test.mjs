@@ -55,3 +55,23 @@ test('probeLiveAntigravity reads bundle and live window state via injected CDP h
   assert.equal(report.ok, true);
   assert.equal(report.origin, 'http://127.0.0.1:50786');
 });
+
+test('runtime project schemas supplement only a healthy connected renderer', async t => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'agy-live-probe-'));
+  t.after(() => rmSync(dir, { recursive:true, force:true }));
+  const portFile = join(dir, 'port');
+  writeFileSync(portFile, '5012');
+  for (const compatError of ['', 'stale client']) {
+    const report = await probeLiveAntigravity({
+      portFile, fetchTargets: async () => [{ type:'page', url:'http://127.0.0.1:5100/', webSocketDebuggerUrl:'ws://localhost:5012' }],
+      fetchBundle: async () => ({ status:200,source:HEALTHY_BUNDLE }),
+      connect: async () => ({ send:async () => ({ result: { value: { compatError, unwrapped:true, projectSchemas:['projectSchema'] } } }) })
+    });
+    assert.equal(report.missingOptional.includes('projectSchema'), Boolean(compatError));
+    assert.ok(report.missingOptional.includes('projectResourceSchema'));
+    assert.equal(report.bindings.optional.filter(p => p.matched).length, report.summary.optionalMatched);
+  }
+});

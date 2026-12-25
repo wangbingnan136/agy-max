@@ -480,13 +480,33 @@ test('resolveModelAlias maps MODEL_PLACEHOLDER_* strings, hides unknown placehol
     const knownGen = decodeGeneration(Uint8Array.from(fieldBytes(1, [...fieldVarint(3, 1532), ...fieldBytes(21, [...Buffer.from('MODEL_PLACEHOLDER_M532')])])));
     assert.equal(knownGen.modelName, 'Gemini Neon Custom (High)');
     const unknownGen = decodeGeneration(Uint8Array.from(fieldBytes(1, [...fieldVarint(3, 1556), ...fieldBytes(21, [...Buffer.from('MODEL_PLACEHOLDER_M998')])])));
-    assert.equal(unknownGen.modelName, '');
+    assert.equal(unknownGen.modelName, 'Gemini Helium (High)');
+    const alternate = decodeGeneration(Uint8Array.from(fieldBytes(1, [
+      ...fieldVarint(3, 1556), ...fieldBytes(21, [...Buffer.from('MODEL_PLACEHOLDER_M998')]),
+      ...fieldBytes(19, [...Buffer.from('Claude Opus 5.5')])
+    ])));
+    assert.equal(alternate.modelName, 'Claude Opus 5.5');
     assert.equal(unknownGen.modelEnum, 1556);
   } finally {
     setCompatModelAliases(null);
   }
 });
 
+test('custom execution metadata overrides generic orchestrator labels without changing the planner', () => {
+  const wrap = 'Orchestrator (Neon)';
+  for (const [id, pool] of [[1402, 'claude'], [1427, 'carbon'], [1417, 'argon'], [1525, 'gemini']]) {
+    const [event] = requestEvents({ generations: [{ modelName: wrap, modelEnum: id, executionModelEnum: id, outputTokens: 30 }] }, 'cid');
+    assert.equal(event.executionModelEnum, id);
+    assert.equal(requestQuotaPoolKey(event.model, true, true, event.role), pool);
+    assert.equal(requestQuotaPoolKey(wrap, true, true, 'execution', id), pool);
+  }
+  const [actual] = requestEvents({ generations: [{ modelName: 'Claude Opus 5.5', role: 'execution', executionModelEnum: 1427 }] }, 'cid');
+  assert.equal(actual.model, 'Claude Opus 5.5');
+  assert.equal(requestQuotaPoolKey(wrap, true, true, 'planner', 1402), 'gemini');
+  const rows = summarizeRequests([{model:'MODEL_PLACEHOLDER_M99999', timestampMs:3, outputTokens:15}], { start:0,end:5 });
+  assert.equal(rows.models[0].id, 'unknown');
+  assert.equal(rows.models[0].tokens, 15);
+});
 test('Orchestrator bills each executor separately without reclassifying the planner', () => {
   const base = { modelName: 'Orchestrator (Neon)', outputTokens: 5, role: 'execution' };
   const events = requestEvents({ generations: [

@@ -631,3 +631,21 @@ test('Sidecar standalone management console enforces auth, validates module acti
     await close();
   }
 });
+
+test('management requests require a token and a matching local authority before dispatch', async t => {
+  const port = await allocatePort();
+  let updates = 0;
+  const close = await startSidecarWebUi({
+    port, token: 'local-test', onUpdateSettings: () => { updates++; return {}; }
+  });
+  t.after(close);
+  const post = headers => rawHttpRequest({ port, method: 'POST', path: '/api/settings', headers, body: '{}' });
+  const headers = { 'x-sidecar-token': 'local-test' };
+  assert.equal((await post({})).status, 401);
+  assert.equal((await post({ ...headers, Host: 'localhost:' + (port === 5010 ? 5011 : 5010) })).status, 403);
+  assert.equal((await post({ ...headers, Host: 'agy-max--inspector-100', Origin: 'plugin://agy-max--inspector-200' })).status, 403);
+  assert.equal((await rawHttpRequest({ port, method: 'POST', path: '/preload.js' })).status, 401);
+  assert.equal(updates, 0);
+  assert.equal((await post(headers)).status, 200);
+  assert.equal(updates, 1);
+});

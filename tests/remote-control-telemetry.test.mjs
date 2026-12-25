@@ -369,6 +369,9 @@ test('the public state API uses remote snapshots only for matching local-window 
   assert.equal((await state(request, 'server')).modelName, 'ssh');
   assert.equal((await state({...request, conversationId:RC_SUB_ID})).modelName, 'local');
   assert.equal((await state(request)).telemetry.stepCount, 1);
+  const trimmed = { ...request, remoteTrajectory: { rev: 2, data: { conversationId: RC_ID, oversized: true, steps: [] } } };
+  assert.equal((await state(trimmed)).telemetry.stepCount, 1);
+  assert.equal((await state({ ...trimmed, conversationId: RC_SUB_ID, remoteTrajectory: { data: { oversized: true, steps: [] } } })).modelName, 'local');
   assert.equal((await state({conversationId:RC_ID})).telemetry.stepCount, 1);
   assert.equal((await readConversationState(bus, {...ctx}, {conversationId:RC_ID}, '')).modelName, 'local');
   mkdirSync(join(appDir,'conversations'));

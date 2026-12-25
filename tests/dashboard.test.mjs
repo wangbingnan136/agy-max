@@ -486,3 +486,23 @@ test('resolveModelAlias maps MODEL_PLACEHOLDER_* strings, hides unknown placehol
     setCompatModelAliases(null);
   }
 });
+
+test('Orchestrator bills each executor separately without reclassifying the planner', () => {
+  const base = { modelName: 'Orchestrator (Neon)', outputTokens: 5, role: 'execution' };
+  const events = requestEvents({ generations: [
+    { ...base, role: 'planner', executionModelEnum: 1400 },
+    { ...base, executionModelEnum: 1400 },
+    { ...base, executionModelEnum: 1427 },
+    { ...base, modelName: 'Gemini Argon (High)', executionModelEnum: 1400 },
+    { ...base, responseModel: 'Claude Sonnet 5.5', executionModelEnum: 99001 }
+  ] }, 'switch');
+  assert.deepEqual(events.map(e => e.model), [
+    'Orchestrator (Neon)', 'Claude Opus 5.5 (Low)', 'Gemini Carbon (High)', 'Gemini Argon (High)', 'Claude Sonnet 5.5'
+  ]);
+  assert.equal(events[1].executionModelEnum, 1400);
+  assert.equal(requestQuotaPoolKey(base.modelName, true, true, 'execution', 1400), 'claude');
+  assert.equal(requestQuotaPoolKey(base.modelName, true, true, 'execution', 1427), 'carbon');
+  assert.equal(requestQuotaPoolKey(base.modelName, true, true, 'execution', 1417), 'argon');
+  assert.equal(requestQuotaPoolKey(base.modelName, true, true, 'execution', 99001), '');
+  assert.equal(requestQuotaPoolKey('Orchestrator (Carbon)', true, true, 'planner', 1400), 'carbon');
+});

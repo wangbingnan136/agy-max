@@ -13,6 +13,7 @@
   },
   "scripts": {
     "test": "node --test tests/*.test.mjs packages/*/*.test.mjs",
+    "check:compat": "node scripts/check-compat.mjs",
     "security:check": "node scripts/security-check.mjs",
     "install:local": "node scripts/install.mjs",
     "preview:native": "node scripts/native-preview.mjs",

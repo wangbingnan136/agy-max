@@ -11,6 +11,54 @@
   const listeners = new Set();
   // Per-plugin disposers in this window. A disposer that throws stays here so the next unload retries it.
   const disposers = new Map();
+  // Per-plugin isolated runtime/render faults so one broken plugin never takes down the host or other plugins.
+  const faults = new Map();
+
+  function reportFault(moduleId, slot, error) {
+    const id = String(moduleId || 'unknown');
+    const where = String(slot || 'runtime');
+    const message = String(error?.message || error || 'Unknown error').slice(0, 400);
+    const list = faults.get(id) || [];
+    const existing = list.find(item => item.slot === where && item.message === message);
+    if (existing) {
+      existing.at = Date.now();
+      existing.count = (existing.count || 1) + 1;
+      return;
+    }
+    list.push({ slot: where, message, at: Date.now(), count: 1 });
+    if (list.length > 8) list.shift();
+    faults.set(id, list);
+    if (typeof queueMicrotask === 'function') queueMicrotask(notify);
+    else notify();
+  }
+
+  function clearFaults(moduleId) {
+    if (moduleId) {
+      if (faults.delete(moduleId)) notify();
+    } else if (faults.size) {
+      faults.clear();
+      notify();
+    }
+  }
+
+  function listFaults(moduleId) {
+    if (moduleId) return (faults.get(moduleId) || []).map(item => ({ ...item }));
+    const out = {};
+    for (const [id, list] of faults) {
+      if (list.length) out[id] = list.map(item => ({ ...item }));
+    }
+    return out;
+  }
+
+  function nativeCapabilities() {
+    return globalThis.__agyNativeCapabilities || null;
+  }
+
+  function hasCapability(name) {
+    if (!name) return false;
+    const caps = globalThis.__agyNativeCapabilities?.core;
+    return caps ? Boolean(caps[name]) : true;
+  }
 
   function notify() {
     for (const fn of [...listeners]) {
@@ -71,6 +119,7 @@
         const next = entry.handler(value, ctx);
         if (next !== undefined) value = next;
       } catch (error) {
+        reportFault(entry.moduleId, `hook:${slot}`, error);
         console.error(`[agy-max] module "${entry.moduleId}" hook ${slot} failed`, error);
       }
     }
@@ -112,6 +161,7 @@
       }
     }
     if (activeSet.delete(moduleId)) changed = true;
+    if (faults.delete(moduleId)) changed = true;
     const failed = [];
     for (const record of [...(disposers.get(moduleId) || [])].reverse()) {
       try { record.fn(); } catch (error) {
@@ -155,6 +205,11 @@
     listControllers: () => listSlot(controllers),
     track,
     pendingCleanups: () => Object.fromEntries([...disposers].filter(([, list]) => list.some(r => r.error)).map(([id, list]) => [id, list.map(r => ({ error: r.error }))])),
+    reportFault,
+    clearFaults,
+    faults: listFaults,
+    nativeCapabilities,
+    hasCapability,
     onHook,
     runHookSync,
     unload

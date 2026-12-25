@@ -1316,3 +1316,35 @@ test('2.43 project folding notifies the persistent sidebar store immediately and
   kit.refreshSidebarList();
   assert.equal(renders.length, 2);
 });
+
+test('project fold refresh reaches the 2.43 list owner without a translated navigation label (#200)', () => {
+  let snapshot = { onlyShowFirstFewConvos: { b: false } };
+  let rows, folded = false;
+  const store = {
+    getSnapshot: () => snapshot,
+    setValue(update) {
+      snapshot = update(snapshot);
+      rows = ctx.makeRows({ onlyShowFirstFewConvos: snapshot.onlyShowFirstFewConvos });
+    }
+  };
+  // 2.43.1 puts the subscribed component 12 parents above conversation-list-sidebar.
+  let node = { memoizedState: { memoizedState: { key: 'sidebar_section_display', store } } };
+  for (let i = 0; i < 12; i++) node = { return: node };
+  const list = { __reactFiber$list: node };
+  const ctx = vm.createContext({
+    document: { querySelector: sel => sel === '[data-testid="conversation-list-sidebar"]' ? list : null },
+    __agyNativeBindings: { names: { sidebarItems: 'makeRows' } },
+    makeRows: () => ['a', 'b']
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), ctx);
+  const { kit } = ctx.__agyNativeAdapter;
+  kit.onSidebarItems(items => folded ? items.filter(id => id !== 'a') : items);
+  rows = ctx.makeRows({});
+  folded = true;
+  kit.refreshSidebarList();
+  assert.deepEqual(rows, ['b'], 'one click hides A without toggling B');
+  folded = false;
+  kit.refreshSidebarList();
+  assert.deepEqual(rows, ['a', 'b']);
+  assert.deepEqual(snapshot.onlyShowFirstFewConvos, { b: false });
+});

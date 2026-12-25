@@ -1285,3 +1285,34 @@ test('pageSource and executionState locate localized Antigravity 2.43+ composers
     { conversationId: 'i18n-conv', status: 2, turnStartStepIndex: 4, terminationReason: 0 }
   );
 });
+
+test('2.43 project folding notifies the persistent sidebar store immediately and preserves pagination', () => {
+  const source = readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8');
+  const initial = { onlyShowFirstFewConvos: { project: false }, keep: 'layout' };
+  let snapshot = initial;
+  const renders = [];
+  const store = {
+    getSnapshot: () => snapshot,
+    setValue(update) {
+      const next = update(snapshot);
+      if (next !== snapshot) renders.push(next);
+      snapshot = next;
+    }
+  };
+  const hook = { memoizedState: { key: 'sidebar_section_display', enabled: true, store } };
+  const unrelated = { memoizedState: { key: 'other', store: { ...store, setValue: () => assert.fail('unrelated store') } }, next: hook };
+  const nav = { '__reactFiber$side': { return: { memoizedState: unrelated } } };
+  const ctx = vm.createContext({ document: { querySelector: sel => sel.includes('Sidebar') ? nav : null } });
+  vm.runInContext(source, ctx);
+  const { kit } = ctx.__agyNativeAdapter;
+  kit.refreshSidebarList();
+  assert.equal(renders.length, 1, 'a click wakes subscribers without waiting for a later host render');
+  assert.notEqual(snapshot, initial);
+  assert.equal(snapshot.onlyShowFirstFewConvos, initial.onlyShowFirstFewConvos);
+  kit.refreshSidebarList({ resetExpanded: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(snapshot)), { onlyShowFirstFewConvos: {}, keep: 'layout' });
+  assert.equal(renders.length, 2);
+  hook.memoizedState.enabled = false;
+  kit.refreshSidebarList();
+  assert.equal(renders.length, 2);
+});

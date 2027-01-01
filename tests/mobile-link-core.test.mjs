@@ -1015,3 +1015,123 @@ test('mobile file reads reject a replaced file and keep the verified descriptor 
   assert.equal(preview.type, 'image/png');
   assert.equal((await fb.image({ ...params, path: image, stamp: preview.stamp })).unchanged, true);
 });
+
+test('send idempotency persists across sessionBridge restarts, handles concurrent retries, TTL expiry, corrupt files, and unpair cleanup', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-taken-sends-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+
+  let clock = 1_700_000_000_000;
+  let sendCount = 0;
+  let failNext = false;
+  let releaseInFlight = null;
+
+  const makeBridge = (opts = {}) => createSessionBridge({
+    ctx: {
+      dataDir,
+      hubWindows: {
+        list: () => [{ targetId: 'win-send', open: true, connected: true }],
+        evalIn: async (_targetId, expr) => {
+          const adapter = {
+            mobileListWorkspace: async () => ({
+              ok: true,
+              projects: [{ id: 'p1', name: 'Demo', path: dataDir }],
+              conversations: [{ id: 'c1', projectId: 'p1', title: 'Chat', updatedAtMs: clock }],
+              models: []
+            }),
+            mobileSendMessage: async (cid, payload) => {
+              if (failNext) {
+                failNext = false;
+                return { ok: false, error: 'transient send failure' };
+              }
+              if (releaseInFlight) {
+                await new Promise(resolve => { releaseInFlight = resolve; });
+              }
+              sendCount++;
+              return { ok: true, cascadeId: cid, text: payload.text };
+            }
+          };
+          return new Function('globalThis', `return (${expr});`)({
+            __agyNativeAdapter: { active: true },
+            __agyMobileAdapter: adapter
+          });
+        }
+      }
+    },
+    statePollMs: 0,
+    sessionPollMs: 60000,
+    now: () => clock,
+    ...opts
+  });
+
+  const peer = { remote: 'phone-stable-id', emit: () => {} };
+  const storePath = join(dataDir, 'module_data', 'mobile-link', 'taken-sends.json');
+
+  // 1. Failed send is NOT persisted; retry succeeds and writes strictly under module_data/mobile-link
+  const b1 = makeBridge({ takenSendsLimit: 3, takenSendsTtlMs: 60_000 });
+  b1.attachPeer(peer, { acks: false });
+  await b1.handleRpc(peer, 'state', {});
+  failNext = true;
+  await assert.rejects(() => b1.handleRpc(peer, 'send', { id: 'msg-1', session: 'c1', text: 'hello' }), /transient send failure/);
+  assert.equal(sendCount, 0);
+  assert.equal(existsSync(storePath), false);
+
+  // Concurrent duplicate RPC while first send is in flight calls mobileSendMessage only once
+  releaseInFlight = () => {};
+  const pA = b1.handleRpc(peer, 'send', { id: 'msg-1', session: 'c1', text: 'hello' });
+  const pB = b1.handleRpc(peer, 'send', { id: 'msg-1', session: 'c1', text: 'hello' });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  const release = releaseInFlight;
+  releaseInFlight = null;
+  release();
+  const [resA, resB] = await Promise.all([pA, pB]);
+  assert.deepEqual(resA, { session: 'c1' });
+  assert.deepEqual(resB, { session: 'c1' });
+  assert.equal(sendCount, 1);
+  assert.equal(existsSync(storePath), true);
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(storePath).mode & 0o777, 0o600);
+  }
+  b1.dispose();
+
+  // 2. Restarted bridge deduplicates replay of msg-1 without re-sending
+  const b2 = makeBridge({ takenSendsLimit: 3, takenSendsTtlMs: 60_000 });
+  b2.attachPeer(peer, { acks: false });
+  await b2.handleRpc(peer, 'state', {});
+  const replayed = await b2.handleRpc(peer, 'send', { id: 'msg-1', session: 'c1', text: 'hello' });
+  assert.deepEqual(replayed, { session: 'c1' });
+  assert.equal(sendCount, 1, 'replayed message after restart must not resend');
+
+  // 3. Bounded LRU cap (limit=3) and TTL expiry
+  await b2.handleRpc(peer, 'send', { id: 'msg-2', session: 'c1', text: 'two' });
+  await b2.handleRpc(peer, 'send', { id: 'msg-3', session: 'c1', text: 'three' });
+  await b2.handleRpc(peer, 'send', { id: 'msg-4', session: 'c1', text: 'four' });
+  assert.equal(sendCount, 4);
+  const persisted = JSON.parse(readFileSync(storePath, 'utf8'));
+  assert.equal(persisted.entries.length, 3);
+  assert.deepEqual(persisted.entries.map(e => e.key), [
+    'phone-stable-id/msg-2',
+    'phone-stable-id/msg-3',
+    'phone-stable-id/msg-4'
+  ]);
+
+  // 4. forgetPeerSends clears the phone's persisted records on unpair
+  assert.equal(b2.forgetPeerSends('phone-stable-id'), true);
+  assert.deepEqual(JSON.parse(readFileSync(storePath, 'utf8')).entries, []);
+
+  // 5. Expired entries are pruned after TTL
+  await b2.handleRpc(peer, 'send', { id: 'msg-ttl', session: 'c1', text: 'ttl' });
+  assert.equal(sendCount, 5);
+  clock += 61_000;
+  await b2.handleRpc(peer, 'send', { id: 'msg-ttl', session: 'c1', text: 'ttl' });
+  assert.equal(sendCount, 6, 'expired idempotency key should be accepted again');
+  b2.dispose();
+
+  // 6. Corrupt store file fails open without throwing on startup
+  writeFileSync(storePath, '{not valid json', 'utf8');
+  const b3 = makeBridge({ takenSendsLimit: 3, takenSendsTtlMs: 60_000 });
+  b3.attachPeer(peer, { acks: false });
+  await b3.handleRpc(peer, 'state', {});
+  await b3.handleRpc(peer, 'send', { id: 'msg-after-corrupt', session: 'c1', text: 'ok' });
+  assert.equal(sendCount, 7);
+  b3.dispose();
+});
